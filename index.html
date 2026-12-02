@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FlowTest - test a voice AI conversation flow</title>
+<meta name="description" content="Paste a voice flow and test conversations. FlowTest finds unreachable states, dead ends and missing fallbacks, then plays your scripted calls through the flow and shows where each one ends.">
+<style>
+  :root { --bg:#0e1116; --panel:#161b22; --line:#262d38; --text:#e8ecf3; --muted:#98a2b3; --acc:#4c7dff; --hi:#ff6b6b; --med:#f5a524; --low:#6ea8fe; --ok:#3ddc97; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,"Segoe UI",Helvetica,Arial,sans-serif; line-height:1.5; }
+  .wrap { max-width:1120px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:28px; margin:0 0 6px; letter-spacing:-0.01em; }
+  .sub { color:var(--muted); margin:0 0 22px; max-width:780px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; align-items:start; }
+  @media (max-width:900px) { .grid { grid-template-columns:1fr; } }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:18px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.07em; color:var(--muted); margin:0 0 10px; font-weight:500; }
+  label { display:block; font-size:12px; color:var(--muted); margin:12px 0 4px; text-transform:uppercase; letter-spacing:.06em; }
+  label:first-of-type { margin-top:0; }
+  textarea { width:100%; min-height:210px; background:#0b0e13; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:12px; font:12px/1.5 ui-monospace,Menlo,Consolas,monospace; resize:vertical; white-space:pre; }
+  .btns { display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:8px; padding:9px 14px; font:inherit; font-size:14px; cursor:pointer; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--text); }
+  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:10px; margin-bottom:12px; }
+  .stat { background:#0b0e13; border:1px solid var(--line); border-radius:8px; padding:10px; }
+  .stat b { display:block; font-size:19px; font-weight:600; }
+  .stat span { color:var(--muted); font-size:12px; }
+  .item { border:1px solid var(--line); border-left:3px solid var(--line); border-radius:8px; padding:9px 12px; margin-bottom:8px; font-size:14px; }
+  .item.high { border-left-color:var(--hi); } .item.medium { border-left-color:var(--med); } .item.low { border-left-color:var(--low); } .item.ok { border-left-color:var(--ok); }
+  .item .t { font-weight:600; } .item .d { color:var(--muted); font-size:13px; margin-top:2px; white-space:pre-wrap; }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-bottom:12px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; font-size:12px; }
+  pre { background:#0b0e13; border:1px solid var(--line); border-radius:8px; padding:12px; font:12.5px/1.55 ui-monospace,Menlo,Consolas,monospace; overflow:auto; margin:0 0 10px; white-space:pre-wrap; max-height:340px; }
+  .err { color:#ff8a8a; font-size:13px; margin-top:8px; min-height:18px; }
+  .note { color:var(--muted); font-size:12.5px; margin:10px 0 0; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>FlowTest</h1>
+  <p class="sub">A voice flow that sounds natural can still trap callers: a state nobody can reach, a dead end with no way out, no fallback when the caller says something unexpected. Paste the flow (states, intents with their trigger phrases, transitions) and some test calls, and FlowTest lints the structure, then plays each test call through it and reports the path, the outcome and any fallbacks hit. Runs in your browser.</p>
+  <div class="grid">
+    <div class="panel">
+      <h2>Input</h2>
+      <div id="inputs"></div>
+      <div class="err" id="err"></div>
+      <div class="btns"><button id="b-run">Test the flow</button><button id="b-sample" class="ghost">Load sample</button><button id="b-clear" class="ghost">Clear</button><button id="b-copy" class="ghost">Copy result</button></div>
+      <p class="note">Intent matching is by trigger phrases, as a stand-in for your real NLU. It tests the flow&#x27;s logic, not the model.</p>
+    </div>
+    <div class="panel"><h2>Result</h2><div id="out"></div></div>
+  </div>
+</div>
+<script>
+// CORE START
+function lint(flow) {
+  var out = [], states = flow.states || {}, names = Object.keys(states);
+  if (!states[flow.start]) { out.push({ sev: 'high', rule: 'Start', msg: 'The start state "' + flow.start + '" does not exist.' }); return out; }
+  var seen = {}, queue = [flow.start]; seen[flow.start] = true;
+  while (queue.length) { var s = states[queue.shift()]; var targets = Object.keys(s.next || {}).map(function (k) { return s.next[k]; }).concat(s.fallback ? [s.fallback] : []); targets.forEach(function (t) { if (!states[t]) out.push({ sev: 'high', rule: 'Broken transition', msg: 'A transition points to "' + t + '", which does not exist.' }); else if (!seen[t]) { seen[t] = true; queue.push(t); } }); }
+  names.forEach(function (n) {
+    var s = states[n];
+    if (!seen[n]) out.push({ sev: 'medium', rule: 'Unreachable', msg: 'State "' + n + '" can never be reached.' });
+    if (!s.end && !Object.keys(s.next || {}).length && !s.fallback) out.push({ sev: 'high', rule: 'Dead end', msg: 'State "' + n + '" is not an end state and has no way out.' });
+    if (!s.end && Object.keys(s.next || {}).length && !s.fallback) out.push({ sev: 'medium', rule: 'No fallback', msg: 'State "' + n + '" has no fallback for unexpected answers.' });
+    Object.keys(s.next || {}).forEach(function (i) { if (!(flow.intents || {})[i]) out.push({ sev: 'medium', rule: 'Unknown intent', msg: 'State "' + n + '" uses intent "' + i + '", which has no trigger phrases.' }); });
+  });
+  return out;
+}
+function intentOf(flow, utterance) {
+  var u = ' ' + String(utterance || '').toLowerCase().replace(/[^a-z0-9\s']/g, ' ') + ' ', best = null, bestLen = 0;
+  Object.keys(flow.intents || {}).forEach(function (i) { flow.intents[i].forEach(function (k) { if (u.indexOf(' ' + k.toLowerCase() + ' ') > -1 && k.length > bestLen) { best = i; bestLen = k.length; } }); });
+  return best;
+}
+function play(flow, test) {
+  var state = flow.start, path = [state], fallbacks = 0, steps = 0;
+  for (var i = 0; i < test.utterances.length && steps < 50; i++, steps++) {
+    var s = flow.states[state]; if (!s || s.end) break;
+    var intent = intentOf(flow, test.utterances[i]), next = intent && (s.next || {})[intent];
+    if (!next) { fallbacks++; next = s.fallback; if (!next) { path.push('(stuck)'); return { path: path, end: null, fallbacks: fallbacks, stuck: true }; } }
+    state = next; path.push(state);
+  }
+  var endState = flow.states[state] && flow.states[state].end ? state : null;
+  return { path: path, end: endState, fallbacks: fallbacks, stuck: false };
+}
+function runTests(flow, tests) {
+  return tests.map(function (t) { var r = play(flow, t); r.name = t.name; r.expect = t.expectEnd; r.pass = t.expectEnd ? r.end === t.expectEnd : !!r.end; return r; });
+}
+function run(inputs) {
+  var flow, tests; try { flow = JSON.parse(inputs[0]); tests = JSON.parse(inputs[1] || '[]'); } catch (e) { return { error: 'Both inputs must be valid JSON: ' + e.message }; }
+  if (!flow.states || !flow.start) return { error: 'The flow needs "start" and "states".' };
+  var L = lint(flow), R = runTests(flow, Array.isArray(tests) ? tests : []);
+  return {
+    stats: [['structure problems', L.length], ['test calls', R.length], ['passed', R.filter(function (r) { return r.pass; }).length], ['fallbacks hit', R.reduce(function (a, r) { return a + r.fallbacks; }, 0)]],
+    table: { head: ['Test call', 'Path', 'Ends in', 'Result'], rows: R.map(function (r) { return [r.name, r.path.join(' > '), r.end || 'no end state', r.pass ? 'pass' : 'FAIL' + (r.expect ? ' (wanted ' + r.expect + ')' : '')]; }) },
+    items: L.map(function (x) { return { sev: x.sev, title: x.rule, text: x.msg }; }).concat(L.length ? [] : [{ sev: 'ok', title: 'Flow structure is sound', text: 'Every state is reachable and has a way out.' }])
+  };
+}
+var SAMPLE_INPUTS = [
+  JSON.stringify({ start: 'greet', intents: { book: ['book', 'appointment', 'schedule'], hours: ['hours', 'open', 'close'], human: ['human', 'person', 'agent'], yes: ['yes', 'yeah', 'sure'], no: ['no', 'nope'] }, states: {
+    greet: { say: 'Hi, how can I help?', next: { book: 'ask_day', hours: 'hours', human: 'transfer' }, fallback: 'greet_retry' },
+    greet_retry: { say: 'Sorry, I missed that. Booking or opening hours?', next: { book: 'ask_day', hours: 'hours', human: 'transfer' } },
+    ask_day: { say: 'Which day suits you?', next: { yes: 'confirm' }, fallback: 'ask_day' },
+    confirm: { say: 'You are booked. Anything else?', next: { no: 'bye', yes: 'greet' }, fallback: 'bye' },
+    hours: { say: 'We are open nine to six.' },
+    transfer: { say: 'Connecting you now.', end: true },
+    bye: { say: 'Goodbye.', end: true },
+    old_promo: { say: 'Ask about our offer.', next: { book: 'ask_day' }, fallback: 'bye' }
+  } }, null, 1),
+  JSON.stringify([
+    { name: 'books an appointment', utterances: ['I want to book an appointment', 'yes Tuesday works', 'no thanks'], expectEnd: 'bye' },
+    { name: 'asks for a person', utterances: ['let me talk to a person'], expectEnd: 'transfer' },
+    { name: 'asks opening hours', utterances: ['what are your hours'], expectEnd: 'bye' },
+    { name: 'mumbles twice', utterances: ['uh', 'hmm', 'book it'], expectEnd: 'bye' }
+  ], null, 1)
+];
+
+// CORE END
+
+var LABELS = ["Flow (JSON)", "Test calls (JSON)"];
+function el(id) { return document.getElementById(id); }
+var lastText = '';
+
+function readInputs() { return LABELS.map(function (_, i) { return el('in' + i).value; }); }
+
+function render() {
+  var out = el('out'); out.innerHTML = ''; el('err').textContent = '';
+  var ins = readInputs();
+  if (!ins.some(function (s) { return s.trim(); })) { out.textContent = 'Paste input or load the sample.'; lastText = ''; return; }
+  var r;
+  try { r = run(ins); } catch (e) { el('err').textContent = 'Could not read the input: ' + e.message; return; }
+  if (r.error) { el('err').textContent = r.error; return; }
+  var parts = [];
+  if (r.stats && r.stats.length) {
+    var s = document.createElement('div'); s.className = 'stats';
+    r.stats.forEach(function (x) { var d = document.createElement('div'); d.className = 'stat'; var b = document.createElement('b'); b.textContent = x[1]; var l = document.createElement('span'); l.textContent = x[0]; d.appendChild(b); d.appendChild(l); s.appendChild(d); parts.push(x[0] + ': ' + x[1]); });
+    out.appendChild(s);
+  }
+  if (r.table) {
+    var t = document.createElement('table'), h = document.createElement('tr');
+    r.table.head.forEach(function (x) { var th = document.createElement('th'); th.textContent = x; h.appendChild(th); });
+    t.appendChild(h);
+    r.table.rows.forEach(function (row) { var tr = document.createElement('tr'); row.forEach(function (c) { var td = document.createElement('td'); td.textContent = c; tr.appendChild(td); }); t.appendChild(tr); });
+    out.appendChild(t);
+  }
+  (r.items || []).forEach(function (it) {
+    var d = document.createElement('div'); d.className = 'item ' + (it.sev || ''); var a = document.createElement('div'); a.className = 't'; a.textContent = it.title; d.appendChild(a);
+    if (it.text) { var b = document.createElement('div'); b.className = 'd'; b.textContent = it.text; d.appendChild(b); }
+    out.appendChild(d); parts.push((it.title || '') + (it.text ? ': ' + it.text : ''));
+  });
+  if (r.pre) { var p = document.createElement('pre'); p.textContent = r.pre; out.appendChild(p); parts.push(r.pre); }
+  lastText = parts.join('\n');
+}
+
+(function init() {
+  var box = el('inputs');
+  LABELS.forEach(function (l, i) {
+    var lab = document.createElement('label'); lab.setAttribute('for', 'in' + i); lab.textContent = l;
+    var ta = document.createElement('textarea'); ta.id = 'in' + i; ta.spellcheck = false; ta.value = SAMPLE_INPUTS[i] || '';
+    ta.addEventListener('input', render);
+    box.appendChild(lab); box.appendChild(ta);
+  });
+  el('b-run').addEventListener('click', render);
+  el('b-sample').addEventListener('click', function () { LABELS.forEach(function (_, i) { el('in' + i).value = SAMPLE_INPUTS[i] || ''; }); render(); });
+  el('b-clear').addEventListener('click', function () { LABELS.forEach(function (_, i) { el('in' + i).value = ''; }); render(); });
+  el('b-copy').addEventListener('click', function () { if (lastText && navigator.clipboard) navigator.clipboard.writeText(lastText); });
+  render();
+})();
+</script>
+</body>
+</html>
